@@ -80,7 +80,7 @@ func TestResolveOfficialVideo(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL})
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: relay.URL + "/https://snaptik.net/api/ajaxSearch"})
 	result, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
@@ -126,7 +126,12 @@ func TestResolveGatedVideo(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, NativeEnabled: false, TikwmEnabled: false, SnapXEnabled: false})
+	snaptik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"error","statusCode":326}`))
+	}))
+	defer snaptik.Close()
+
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: snaptik.URL, NativeEnabled: false, TikwmEnabled: false, SnapXEnabled: false, UserAgent: "test-agent"})
 	_, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if !stderrors.Is(err, downloader.ErrMediaNotFound) {
 		t.Fatalf("error = %v, want ErrMediaNotFound", err)
@@ -157,7 +162,7 @@ func TestResolveOfficialPhotoPost(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL})
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: relay.URL + "/https://snaptik.net/api/ajaxSearch"})
 	result, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
@@ -210,7 +215,7 @@ func TestResolveSnaptik(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL})
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: relay.URL + "/https://snaptik.net/api/ajaxSearch"})
 	result, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
@@ -311,7 +316,7 @@ func TestResolveSnaptikNoMediaIsMediaNotFound(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL})
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: relay.URL + "/https://snaptik.net/api/ajaxSearch"})
 	_, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if !stderrors.Is(err, downloader.ErrMediaNotFound) {
 		t.Fatalf("error = %v, want ErrMediaNotFound", err)
@@ -334,7 +339,7 @@ func TestResolveSnaptikProfileURLIsMediaNotFound(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL})
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: relay.URL + "/https://snaptik.net/api/ajaxSearch"})
 	_, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if !stderrors.Is(err, downloader.ErrMediaNotFound) {
 		t.Fatalf("error = %v, want ErrMediaNotFound", err)
@@ -357,7 +362,7 @@ func TestResolveSnaptikErrorIsInvalidResponse(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL})
+	p := NewWithConfig(Config{RelayBaseURL: relay.URL, OfficialBaseURL: relay.URL, SnaptikAPIURL: relay.URL + "/https://snaptik.net/api/ajaxSearch"})
 	_, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testVideoURL})
 	if !stderrors.Is(err, downloader.ErrProviderInvalidResponse) {
 		t.Fatalf("error = %v, want ErrProviderInvalidResponse", err)

@@ -245,9 +245,6 @@ func (p *Provider) resolveMedia(ctx context.Context, resolved string) (*download
 	}
 
 	offRes, offErr := p.queryOfficial(ctx, resolved)
-	if stderrors.Is(offErr, errTikTokUnavailable) {
-		return nil, downloader.ErrMediaNotFound
-	}
 	if offErr == nil && offRes != nil && len(offRes.Formats) > 0 {
 		offRes.Platform = downloader.PlatformTikTok
 		offRes.URL = resolved
@@ -888,7 +885,7 @@ func (p *Provider) querySnaptik(ctx context.Context, target string) (*downloader
 	form.Set("q", target)
 	form.Set("lang", "en")
 
-	body, _, status, err := p.do(ctx, http.MethodPost, viaRelay(p.relay, p.snaptikAPI), map[string]string{
+	body, _, status, err := p.do(ctx, http.MethodPost, p.snaptikAPI, map[string]string{
 		"user-agent":       p.userAgent,
 		"origin":           "https://snaptik.net",
 		"referer":          "https://snaptik.net/en",
