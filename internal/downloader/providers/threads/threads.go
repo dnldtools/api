@@ -204,6 +204,71 @@ func (p *Provider) Resolve(ctx context.Context, req downloader.DownloadRequest) 
 	return res, nil
 }
 
+func (p *Provider) allowedMediaHost(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	for _, suffix := range mediaHostSuffixes {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+var mediaHostSuffixes = []string{
+	"fbcdn.net",
+	"cdninstagram.com",
+	"instagram.com",
+	"threads.com",
+	"threads.net",
+}
+
+func (p *Provider) StreamMedia(ctx context.Context, mediaURL string) (*downloader.MediaStream, error) {
+	if !p.allowedMediaHost(mediaURL) {
+		return nil, downloader.ErrInvalidURL
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+	if err != nil {
+		return nil, downloader.ErrProviderUnavailable
+	}
+	req.Header.Set("user-agent", p.userAgent)
+	req.Header.Set("accept", "*/*")
+	req.Header.Set("referer", "https://www.threads.com/")
+	req.Header.Set("origin", "https://www.threads.com")
+	if p.cookie != "" {
+		req.Header.Set("cookie", p.cookie)
+	}
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, downloader.ErrProviderUnavailable
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		resp.Body.Close()
+		return nil, downloader.ErrProviderInvalidResponse
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return &downloader.MediaStream{
+		Body:        resp.Body,
+		ContentType: contentType,
+		Length:      resp.ContentLength,
+	}, nil
+}
+
 func loadPage(ctx context.Context, client *http.Client, target, cookie string) string {
 	if cookie != "" {
 		if body := fetchPage(ctx, client, target, defaultUA, cookie); body != "" {
