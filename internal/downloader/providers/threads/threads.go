@@ -185,6 +185,14 @@ func (p *Provider) Resolve(ctx context.Context, req downloader.DownloadRequest) 
 		},
 	}
 	res.Type = sameType(formats)
+	if res.Type == "" {
+		for _, f := range formats {
+			if f.Type == downloader.MediaVideo {
+				res.Type = downloader.MediaVideo
+				break
+			}
+		}
+	}
 	if res.Thumbnail == "" {
 		for _, f := range formats {
 			if f.Type == downloader.MediaImage {
@@ -305,11 +313,12 @@ func extractAppId(html string) string {
 }
 
 func sliceBalancedObject(src string, from, maxLen int) string {
+	var bestStart, bestEnd int = -1, -1
 	searchFrom := from
 	for searchFrom >= 0 && from-searchFrom <= maxLen {
 		start := strings.LastIndex(src[:searchFrom+1], "{")
 		if start < 0 {
-			return ""
+			break
 		}
 		depth := 0
 		inStr := false
@@ -346,11 +355,19 @@ func sliceBalancedObject(src string, from, maxLen int) string {
 			return ""
 		}
 		if from >= start && from <= end {
-			return src[start : end+1]
+			if bestStart < 0 || len(src[start:end+1]) > len(src[bestStart:bestEnd+1]) {
+				bestStart, bestEnd = start, end
+			}
+			if depth == 0 {
+				break
+			}
 		}
 		searchFrom = start - 1
 	}
-	return ""
+	if bestStart < 0 {
+		return ""
+	}
+	return src[bestStart : bestEnd+1]
 }
 
 func parseLooseJSON(s string) map[string]any {
@@ -510,16 +527,35 @@ func collectPosts(roots []map[string]any) []post {
 			}
 			caption := captionOf(node)
 			media := mediaFromNode(node)
-			key := firstString(node, "pk", "code")
+			code := firstString(node, "code", "shortcode")
+			key := code
+			if key == "" {
+				key = firstString(node, "pk")
+			}
 			if key == "" {
 				key = mediaKey(media)
 			}
 			if seen[key] {
+				if code != "" || len(media) > 0 {
+					return
+				}
+				for i := range posts {
+					if posts[i].code == "" && len(posts[i].media) == 0 && postKey(posts[i]) == key {
+						posts[i] = post{
+							code:     code,
+							caption:  caption,
+							username: firstString(user, "username"),
+							fullName: firstString(user, "full_name"),
+							media:    media,
+						}
+						break
+					}
+				}
 				return
 			}
 			seen[key] = true
 			posts = append(posts, post{
-				code:     firstString(node, "code", "shortcode"),
+				code:     code,
 				caption:  caption,
 				username: firstString(user, "username"),
 				fullName: firstString(user, "full_name"),
@@ -547,6 +583,13 @@ func captionOf(node map[string]any) string {
 		}
 	}
 	return ""
+}
+
+func postKey(p post) string {
+	if p.code != "" {
+		return p.code
+	}
+	return mediaKey(p.media)
 }
 
 func mediaKey(media []mediaItem) string {
