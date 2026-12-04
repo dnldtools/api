@@ -614,10 +614,10 @@ func TestAudioFromDashManifest(t *testing.T) {
 func TestItemsFromOfficialExtractsAudio(t *testing.T) {
 	man := `<MPD><Period><AdaptationSet contentType="video"><BaseURL>https://x/v.mp4</BaseURL></AdaptationSet><AdaptationSet contentType="audio"><Representation><BaseURL>https://cdn.fb/a.mp4?nc_cat=105&amp;_nc_oc=Ab1</BaseURL></Representation></AdaptationSet></Period></MPD>`
 	post := map[string]interface{}{
-		"media_type":           float64(2),
-		"video_versions":       []interface{}{map[string]interface{}{"url": "https://cdn.example/v.mp4"}},
-		"display_url":           "https://cdn.example/t.jpg",
-		"video_dash_manifest":   man,
+		"media_type":          float64(2),
+		"video_versions":      []interface{}{map[string]interface{}{"url": "https://cdn.example/v.mp4"}},
+		"display_url":         "https://cdn.example/t.jpg",
+		"video_dash_manifest": man,
 	}
 	items := itemsFromOfficial(post)
 	if len(items) != 2 {
@@ -654,8 +654,8 @@ func TestResolveNativeVideo(t *testing.T) {
 	if result.Title != "Hello IG" {
 		t.Errorf("Title = %q, want Hello IG", result.Title)
 	}
-	if result.Type != "" {
-		t.Errorf("Type = %q, want empty (mixed video + audio)", result.Type)
+	if result.Type != downloader.MediaVideo {
+		t.Errorf("Type = %q, want video when video + audio are both present", result.Type)
 	}
 	if len(result.Formats) != 2 || result.Formats[0].URL != "https://cdn.example/v.mp4" {
 		t.Fatalf("Formats = %+v, want video v.mp4 + audio", result.Formats)
@@ -712,5 +712,159 @@ func TestResolveNativeCarousel(t *testing.T) {
 	}
 	if result.Formats[1].URL != "https://cdn.example/p2.jpg" {
 		t.Errorf("Formats[1].URL = %q, want p2.jpg", result.Formats[1].URL)
+	}
+}
+
+func TestShortcodeToMediaID(t *testing.T) {
+	cases := map[string]string{
+		"BsOGulcndj-": "1949525278281554174",
+		"DggJ6HXJodo": "4044276041431549800",
+		"Dc8t4MmTjVt": "3980257944599934317",
+		"C2kVYt6J_1V": "3288847685425560917",
+	}
+	for shortcode, want := range cases {
+		if got := shortcodeToMediaID(shortcode); got != want {
+			t.Fatalf("shortcodeToMediaID(%q) = %q, want %q", shortcode, got, want)
+		}
+	}
+	if got := shortcodeToMediaID("bad!sc"); got != "" {
+		t.Fatalf("expected empty for invalid shortcode, got %q", got)
+	}
+}
+
+func TestResolveNativeMediaFirst(t *testing.T) {
+	var nativeHits, scraperHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/media/") {
+			nativeHits++
+			if got := r.Header.Get("X-IG-App-ID"); got != defaultAppID {
+				t.Errorf("missing app id header, got %q", got)
+			}
+			if !strings.Contains(r.URL.Path, "1949525278281554174") {
+				t.Errorf("unexpected media path %s", r.URL.Path)
+			}
+			_, _ = w.Write([]byte(`{"items":[{"code":"abc12","media_type":2,"caption":{"text":"native cap"},"user":{"username":"alice"},"video_versions":[{"url":"https://cdn.example.com/v.mp4"}],"display_url":"https://cdn.example.com/t.jpg"}]}`))
+			return
+		}
+		scraperHits++
+		_, _ = w.Write([]byte(`<html></html>`))
+	}))
+	defer srv.Close()
+
+	p := NewWithConfig(Config{
+		RelayBaseURL:      srv.URL,
+		SnapinstaBaseURL:  srv.URL,
+		SnapsaveHomeURL:   srv.URL,
+		SnapsaveActionURL: srv.URL,
+		NativeBaseURL:     srv.URL,
+		NativeEnabled:     true,
+		SnapXEnabled:      false,
+	})
+	result, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: "https://www.instagram.com/p/BsOGulcndj-/"})
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if result.Metadata["source"] != "instagram_native" {
+		t.Fatalf("source = %q, want instagram_native", result.Metadata["source"])
+	}
+	if nativeHits != 1 {
+		t.Fatalf("native hits = %d, want 1", nativeHits)
+	}
+	if scraperHits != 0 {
+		t.Fatalf("scraper should not run, got %d hits", scraperHits)
+	}
+	if result.Title != "native cap" {
+		t.Fatalf("Title = %q, want native cap", result.Title)
+	}
+	if len(result.Formats) != 1 || result.Formats[0].URL != "https://cdn.example.com/v.mp4" {
+		t.Fatalf("unexpected formats: %+v", result.Formats)
+	}
+}
+
+func TestResolveNativeFallsBackToPage(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.HasPrefix(r.URL.Path, "/api/v1/media/") {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"login required","status":"fail"}`))
+			return
+		}
+		_, _ = w.Write([]byte(strings.Repeat("x", 400) + `<script type="application/json">{"xig_polaris_media":{"code":"abc12","caption":"page cap","media_type":2,"video_url":"https://cdn.example.com/page.mp4","display_url":"https://cdn.example.com/p.jpg"}}</script>`))
+	}))
+	defer srv.Close()
+
+	p := NewWithConfig(Config{
+		RelayBaseURL:      srv.URL,
+		SnapinstaBaseURL:  srv.URL,
+		SnapsaveHomeURL:   srv.URL,
+		SnapsaveActionURL: srv.URL,
+		NativeBaseURL:     srv.URL,
+		NativeEnabled:     true,
+		SnapXEnabled:      false,
+	})
+	result, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testPostURL})
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if result.Metadata["source"] != "instagram_native_ssr" {
+		t.Fatalf("source = %q, want instagram_native_ssr", result.Metadata["source"])
+	}
+	if len(paths) < 2 {
+		t.Fatalf("expected native then page call, got %v", paths)
+	}
+	if !strings.HasPrefix(paths[0], "/api/v1/media/") {
+		t.Fatalf("first call must be native media api, got %v", paths)
+	}
+}
+
+func TestNativeDisabledSkipsAPIPath(t *testing.T) {
+	var nativeHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/media/") {
+			nativeHits++
+		}
+		_, _ = w.Write([]byte(strings.Repeat("x", 400) + `<script type="application/json">{"xig_polaris_media":{"code":"abc12","media_type":1,"display_url":"https://cdn.example.com/p.jpg"}}</script>`))
+	}))
+	defer srv.Close()
+
+	p := NewWithConfig(Config{
+		RelayBaseURL:      srv.URL,
+		SnapinstaBaseURL:  srv.URL,
+		SnapsaveHomeURL:   srv.URL,
+		SnapsaveActionURL: srv.URL,
+		NativeBaseURL:     srv.URL,
+		NativeEnabled:     false,
+		SnapXEnabled:      false,
+	})
+	if _, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: testPostURL}); err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if nativeHits != 0 {
+		t.Fatalf("native api should be skipped when disabled, got %d hits", nativeHits)
+	}
+}
+
+func TestNativeResultTypePrefersVideo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"code":"abc12","media_type":2,"video_versions":[{"url":"https://cdn.example.com/v.mp4"}],"video_dash_manifest":"<MPD><Period><AdaptationSet><ContentComponent contentType=\"audio\"/><Representation><BaseURL>https://cdn.example.com/a.m4a</BaseURL></Representation></AdaptationSet></Period></MPD>","display_url":"https://cdn.example.com/t.jpg"}]}`))
+	}))
+	defer srv.Close()
+
+	p := NewWithConfig(Config{
+		RelayBaseURL:      srv.URL,
+		SnapinstaBaseURL:  srv.URL,
+		SnapsaveHomeURL:   srv.URL,
+		SnapsaveActionURL: srv.URL,
+		NativeBaseURL:     srv.URL,
+		NativeEnabled:     true,
+		SnapXEnabled:      false,
+	})
+	result, err := p.Resolve(context.Background(), downloader.DownloadRequest{URL: "https://www.instagram.com/p/BsOGulcndj-/"})
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if result.Type != downloader.MediaVideo {
+		t.Fatalf("Type = %q, want video when video+audio present", result.Type)
 	}
 }

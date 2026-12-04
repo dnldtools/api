@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,24 +19,30 @@ import (
 )
 
 const (
-	defaultAPIBase = "https://api.fxtwitter.com"
-	defaultUA      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-	maxBody        = 2 << 20
+	defaultAPIBase         = "https://api.fxtwitter.com"
+	defaultSyndicationBase = "https://cdn.syndication.twimg.com"
+	defaultUA              = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+	maxBody                = 2 << 20
 )
 
-var statusRe = regexp.MustCompile(`(?i)(?:twitter|x)\.com/([A-Za-z0-9_]+)/status/([0-9]+)`)
+var (
+	statusRe = regexp.MustCompile(`(?i)(?:twitter|x)\.com/([A-Za-z0-9_]+)/status/([0-9]+)`)
+	videoRes = regexp.MustCompile(`/(\d{2,5}x\d{2,5})/`)
+)
 
 type Config struct {
-	BaseURL    string
-	UserAgent  string
-	Timeout    time.Duration
-	HTTPClient *http.Client
+	BaseURL            string
+	SyndicationBaseURL string
+	UserAgent          string
+	Timeout            time.Duration
+	HTTPClient         *http.Client
 }
 
 type Provider struct {
-	base      string
-	userAgent string
-	client    *http.Client
+	base        string
+	syndication string
+	userAgent   string
+	client      *http.Client
 }
 
 var _ downloader.Provider = (*Provider)(nil)
@@ -50,6 +58,9 @@ func NewWithConfig(cfg Config) *Provider {
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = defaultUA
 	}
+	if cfg.SyndicationBaseURL == "" {
+		cfg.SyndicationBaseURL = defaultSyndicationBase
+	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 20 * time.Second
 	}
@@ -57,7 +68,12 @@ func NewWithConfig(cfg Config) *Provider {
 	if hc == nil {
 		hc = &http.Client{Timeout: cfg.Timeout}
 	}
-	return &Provider{base: strings.TrimRight(cfg.BaseURL, "/"), userAgent: cfg.UserAgent, client: hc}
+	return &Provider{
+		base:        strings.TrimRight(cfg.BaseURL, "/"),
+		syndication: strings.TrimRight(cfg.SyndicationBaseURL, "/"),
+		userAgent:   cfg.UserAgent,
+		client:      hc,
+	}
 }
 
 func (p *Provider) Name() string { return "x" }
@@ -82,6 +98,12 @@ func (p *Provider) Resolve(ctx context.Context, req downloader.DownloadRequest) 
 		return nil, downloader.ErrInvalidURL
 	}
 	screen, id := m[1], m[2]
+
+	if p.syndication != "" {
+		if native, nerr := p.resolveNative(ctx, target, screen, id); nerr == nil && native != nil && len(native.Formats) > 0 {
+			return native, nil
+		}
+	}
 
 	raw, err := p.fetch(ctx, screen, id)
 	if err != nil {
@@ -159,6 +181,189 @@ func (p *Provider) Resolve(ctx context.Context, req downloader.DownloadRequest) 
 		},
 	}
 	return res, nil
+}
+
+func (p *Provider) resolveNative(ctx context.Context, target, screen, id string) (*downloader.DownloadResult, error) {
+	raw, err := p.fetchSyndication(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	formats := make([]downloader.Format, 0, 6)
+	var thumb string
+	var durationMs int64
+
+	if video, ok := raw["video"].(map[string]any); ok {
+		if poster, _ := video["poster"].(string); strings.TrimSpace(poster) != "" {
+			thumb = poster
+		}
+		if d, ok := video["durationMs"].(float64); ok && d > 0 {
+			durationMs = int64(d)
+		}
+		if variants, ok := video["variants"].([]any); ok {
+			formats = append(formats, mp4Formats(variants, false)...)
+		}
+	}
+
+	if len(formats) == 0 {
+		if details, ok := raw["mediaDetails"].([]any); ok {
+			for _, entry := range details {
+				item, ok := entry.(map[string]any)
+				if !ok {
+					continue
+				}
+				if thumb == "" {
+					if mu, _ := item["media_url_https"].(string); strings.TrimSpace(mu) != "" {
+						thumb = mu
+					}
+				}
+				typ, _ := item["type"].(string)
+				if typ == "video" || typ == "gif" {
+					info, _ := item["video_info"].(map[string]any)
+					if variants, ok := info["variants"].([]any); ok {
+						formats = append(formats, mp4Formats(variants, typ == "gif")...)
+					}
+					if durationMs == 0 {
+						if d, ok := info["duration_millis"].(float64); ok && d > 0 {
+							durationMs = int64(d)
+						}
+					}
+					continue
+				}
+				if mu, _ := item["media_url_https"].(string); strings.TrimSpace(mu) != "" {
+					formats = append(formats, downloader.Format{Type: downloader.MediaImage, URL: mu, Quality: "photo", Ext: "jpg"})
+				}
+			}
+		}
+	}
+
+	if photos, ok := raw["photos"].([]any); ok {
+		for _, entry := range photos {
+			item, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			mu, _ := item["url"].(string)
+			mu = strings.TrimSpace(mu)
+			if mu == "" {
+				continue
+			}
+			formats = append(formats, downloader.Format{Type: downloader.MediaImage, URL: mu, Quality: "photo", Ext: "jpg"})
+		}
+	}
+
+	if len(formats) == 0 {
+		return nil, downloader.ErrMediaNotFound
+	}
+
+	if thumb == "" {
+		thumb = firstImageURL(formats)
+	}
+
+	title, _ := raw["text"].(string)
+	author := "@" + screen
+	if user, ok := raw["user"].(map[string]any); ok {
+		if name, _ := user["screen_name"].(string); strings.TrimSpace(name) != "" {
+			author = "@" + name
+		}
+	}
+
+	return &downloader.DownloadResult{
+		Platform:   downloader.PlatformX,
+		URL:        target,
+		Title:      title,
+		Type:       sameType(formats),
+		Thumbnail:  thumb,
+		DurationMs: durationMs,
+		Formats:    formats,
+		Metadata: map[string]string{
+			"source":      "x_syndication",
+			"screen_name": screen,
+			"tweet_id":    id,
+			"author":      author,
+		},
+	}, nil
+}
+
+func (p *Provider) fetchSyndication(ctx context.Context, id string) (map[string]any, error) {
+	endpoint := fmt.Sprintf("%s/tweet-result?id=%s&token=0", p.syndication, id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, stderrors.Join(downloader.ErrProviderUnavailable, err)
+	}
+	req.Header.Set("User-Agent", p.userAgent)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return nil, classify(err)
+	}
+	if resp.StatusCode >= 500 {
+		return nil, downloader.ErrProviderUnavailable
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized {
+		return nil, downloader.ErrMediaNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, downloader.ErrProviderInvalidResponse
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, stderrors.Join(downloader.ErrProviderInvalidResponse, err)
+	}
+	if raw["__typename"] == nil {
+		return nil, downloader.ErrMediaNotFound
+	}
+	return raw, nil
+}
+
+func mp4Formats(variants []any, gif bool) []downloader.Format {
+	seen := make(map[string]struct{}, len(variants))
+	formats := make([]downloader.Format, 0, len(variants))
+	for _, entry := range variants {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		ctype, _ := item["content_type"].(string)
+		if ctype == "" {
+			ctype, _ = item["type"].(string)
+		}
+		src, _ := item["src"].(string)
+		src = strings.TrimSpace(src)
+		if src == "" || ctype != "video/mp4" {
+			continue
+		}
+		if _, dup := seen[src]; dup {
+			continue
+		}
+		seen[src] = struct{}{}
+		quality := "video"
+		if m := videoRes.FindStringSubmatch(src); m != nil {
+			quality = m[1]
+		}
+		if gif {
+			quality = "gif"
+		}
+		formats = append(formats, downloader.Format{Type: downloader.MediaVideo, URL: src, Quality: quality, Ext: "mp4"})
+	}
+	sort.SliceStable(formats, func(i, j int) bool { return qualityPixels(formats[i].Quality) > qualityPixels(formats[j].Quality) })
+	return formats
+}
+
+func qualityPixels(quality string) int {
+	parts := strings.Split(quality, "x")
+	if len(parts) != 2 {
+		return 0
+	}
+	w, _ := strconv.Atoi(parts[0])
+	h, _ := strconv.Atoi(parts[1])
+	return w * h
 }
 
 func (p *Provider) fetch(ctx context.Context, screen, id string) (map[string]any, error) {

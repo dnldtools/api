@@ -8,6 +8,7 @@ import (
 	stderrors "errors"
 	"html"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +24,8 @@ import (
 )
 
 const (
+	shortcodeAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
 	defaultRelay = "https://cors.siputzx.my.id/"
 
 	defaultSnapinsta = "https://snapinsta.ai/"
@@ -226,9 +229,14 @@ func (p *Provider) Resolve(ctx context.Context, req downloader.DownloadRequest) 
 	} else {
 		strategies = []func(context.Context) (*downloader.DownloadResult, error){}
 		if p.nativeEnabled {
-			strategies = append(strategies, func(ctx context.Context) (*downloader.DownloadResult, error) {
-				return p.queryNative(ctx, shortcode)
-			})
+			strategies = append(strategies,
+				func(ctx context.Context) (*downloader.DownloadResult, error) {
+					return p.queryNativeMedia(ctx, shortcode)
+				},
+				func(ctx context.Context) (*downloader.DownloadResult, error) {
+					return p.queryNative(ctx, shortcode)
+				},
+			)
 		}
 		strategies = append(strategies,
 			func(ctx context.Context) (*downloader.DownloadResult, error) {
@@ -269,6 +277,64 @@ func (p *Provider) querySnapX(ctx context.Context, inputURL string) (*downloader
 	return p.snapx.Instagram(ctx, inputURL)
 }
 
+func (p *Provider) queryNativeMedia(ctx context.Context, shortcode string) (*downloader.DownloadResult, error) {
+	if shortcode == "" {
+		return nil, downloader.ErrMediaNotFound
+	}
+	mediaID := shortcodeToMediaID(shortcode)
+	if mediaID == "" {
+		return nil, downloader.ErrMediaNotFound
+	}
+
+	endpoint := p.nativeBase + "/api/v1/media/" + mediaID + "/info/"
+	body, status, err := p.do(ctx, http.MethodGet, endpoint, map[string]string{
+		"user-agent":       p.browserUA,
+		"accept":           "*/*",
+		"accept-language":  "en-US,en;q=0.9",
+		"x-ig-app-id":      defaultAppID,
+		"x-requested-with": "XMLHttpRequest",
+		"referer":          p.nativeBase + "/",
+		"sec-fetch-dest":   "empty",
+		"sec-fetch-mode":   "cors",
+		"sec-fetch-site":   "same-origin",
+		"cookie":           p.igCookie,
+	}, nil, nil, 12*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusTooManyRequests {
+		return nil, downloader.ErrProviderUnavailable
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices || len(body) < 40 {
+		return nil, classifyHTTPStatus(status)
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		return nil, downloader.ErrProviderInvalidResponse
+	}
+	items := sliceOf(payload["items"])
+	if len(items) == 0 {
+		return nil, downloader.ErrMediaNotFound
+	}
+
+	post := asMap(items[0])
+	if post == nil {
+		return nil, downloader.ErrMediaNotFound
+	}
+	media := itemsFromOfficial(post)
+	if len(media) == 0 {
+		return nil, downloader.ErrMediaNotFound
+	}
+
+	res := p.buildResult(post, media)
+	if res.Metadata == nil {
+		res.Metadata = map[string]string{}
+	}
+	res.Metadata["source"] = "instagram_native"
+	return res, nil
+}
+
 func (p *Provider) queryNative(ctx context.Context, shortcode string) (*downloader.DownloadResult, error) {
 	if shortcode == "" {
 		return nil, downloader.ErrMediaNotFound
@@ -299,7 +365,12 @@ func (p *Provider) queryNative(ctx context.Context, shortcode string) (*download
 	if len(items) == 0 {
 		return nil, downloader.ErrMediaNotFound
 	}
-	return p.buildResult(media, items), nil
+	res := p.buildResult(media, items)
+	if res.Metadata == nil {
+		res.Metadata = map[string]string{}
+	}
+	res.Metadata["source"] = "instagram_native_ssr"
+	return res, nil
 }
 
 // findShortcodeMedia extracts the `shortcode_media` object from a rendered
@@ -378,7 +449,12 @@ func (p *Provider) buildNativeFromOG(htmlText, shortcode string) (*downloader.Do
 	}
 
 	post := map[string]interface{}{"shortcode": shortcode, "caption": title}
-	return p.buildResult(post, items), nil
+	res := p.buildResult(post, items)
+	if res.Metadata == nil {
+		res.Metadata = map[string]string{}
+	}
+	res.Metadata["source"] = "instagram_native_og"
+	return res, nil
 }
 
 func metaContent(htmlText, property string) string {
@@ -600,7 +676,12 @@ func (p *Provider) queryEmbed(ctx context.Context, shortcode string) (*downloade
 	if len(items) == 0 {
 		return nil, downloader.ErrMediaNotFound
 	}
-	return p.buildResult(media, items), nil
+	res := p.buildResult(media, items)
+	if res.Metadata == nil {
+		res.Metadata = map[string]string{}
+	}
+	res.Metadata["source"] = "instagram_native_og"
+	return res, nil
 }
 
 func (p *Provider) querySnapinsta(ctx context.Context, inputURL string) (*downloader.DownloadResult, error) {
@@ -846,6 +927,13 @@ func (p *Provider) buildResult(post map[string]interface{}, items []mediaItem) *
 	}
 	if same {
 		result.Type = primary
+	} else {
+		for _, f := range formats {
+			if f.Type == downloader.MediaVideo {
+				result.Type = downloader.MediaVideo
+				break
+			}
+		}
 	}
 
 	return result
@@ -1192,6 +1280,20 @@ func shortcodeOf(u string) string {
 		return m[1]
 	}
 	return ""
+}
+
+func shortcodeToMediaID(shortcode string) string {
+	n := new(big.Int)
+	base := big.NewInt(64)
+	for _, ch := range shortcode {
+		i := strings.IndexRune(shortcodeAlphabet, ch)
+		if i < 0 {
+			return ""
+		}
+		n.Mul(n, base)
+		n.Add(n, big.NewInt(int64(i)))
+	}
+	return n.String()
 }
 
 func isStory(u string) bool {
