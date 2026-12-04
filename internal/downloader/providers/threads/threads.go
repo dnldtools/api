@@ -464,7 +464,25 @@ func mediaFromNode(node map[string]any) []mediaItem {
 		}
 		return out
 	}
-	return mediaFromItem(node)
+	if out := mediaFromItem(node); len(out) > 0 {
+		return out
+	}
+	info, _ := node["text_post_app_info"].(map[string]any)
+	if info != nil {
+		if quoted, ok := info["quoted_attachment_post"].(map[string]any); ok {
+			if out := mediaFromNode(quoted); len(out) > 0 {
+				return out
+			}
+		}
+		if share, ok := info["share_info"].(map[string]any); ok {
+			if quoted, ok := share["quoted_attachment_post"].(map[string]any); ok {
+				if out := mediaFromNode(quoted); len(out) > 0 {
+					return out
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func mediaFromItem(mItem map[string]any) []mediaItem {
