@@ -35,7 +35,7 @@ func RegisterAll(registry *downloader.Registry, opts ...Options) error {
 	pinCfg := pinterest.DefaultConfig()
 	pinCfg.PinterestCookie = o.PinterestCookie
 
-	thCfg := threads.Config{Cookie: o.ThreadsCookie}
+	thCfg := threads.Config{Cookie: o.ThreadsCookie, HTTPProxy: o.ThreadsProxy}
 
 	for _, p := range []downloader.Provider{
 		facebook.NewWithConfig(fbCfg),
@@ -86,4 +86,7 @@ type Options struct {
 	PinterestCookie string
 
 	ThreadsCookie string
+
+	// ThreadsProxy is an optional HTTP(S) proxy URL for Threads fetches.
+	ThreadsProxy string
 }

@@ -70,6 +70,7 @@ func New(cfg *config.Config, logger *slog.Logger) (*Application, error) {
 		TikTokCookie:    cfg.TikTokCookie,
 		PinterestCookie: cfg.PinterestCookie,
 		ThreadsCookie:   cfg.ThreadsCookie,
+		ThreadsProxy:    cfg.ThreadsProxy,
 	}); err != nil {
 		return nil, fmt.Errorf("app: register providers: %w", err)
 	}

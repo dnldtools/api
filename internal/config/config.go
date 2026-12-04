@@ -29,6 +29,7 @@ type Config struct {
 	TikTokCookie    string
 	PinterestCookie string
 	ThreadsCookie   string
+	ThreadsProxy    string
 
 	DocsAPIKey string
 
@@ -54,7 +55,7 @@ type Config struct {
 
 	R2 r2.Config
 
-	Music music.Config
+	Music        music.Config
 	MusicEnabled bool
 }
 
@@ -95,6 +96,7 @@ func Load() (*Config, error) {
 		TikTokCookie:    tiktokCookie,
 		PinterestCookie: pinterestCookie,
 		ThreadsCookie:   threadsCookie,
+		ThreadsProxy:    env.Get("THREADS_PROXY", ""),
 		DocsAPIKey:      env.Get("DOCS_API_KEY", ""),
 		ReadTimeout:     env.GetDuration("HTTP_READ_TIMEOUT", 30*time.Second),
 		WriteTimeout:    env.GetDuration("HTTP_WRITE_TIMEOUT", 60*time.Second),

@@ -37,6 +37,7 @@ type Config struct {
 	UserAgent  string
 	HTTPClient *http.Client
 	Cookie     string
+	HTTPProxy  string
 }
 
 type Provider struct {
@@ -75,6 +76,11 @@ func NewWithConfig(cfg Config) *Provider {
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: cfg.Timeout}
+		if cfg.HTTPProxy != "" {
+			if pu, err := url.Parse(cfg.HTTPProxy); err == nil && pu.Scheme != "" {
+				hc.Transport = &http.Transport{Proxy: http.ProxyURL(pu)}
+			}
+		}
 	}
 	return &Provider{userAgent: cfg.UserAgent, client: hc, cookie: strings.TrimSpace(cfg.Cookie)}
 }
