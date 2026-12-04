@@ -908,12 +908,26 @@ func (p *Provider) buildResult(post map[string]interface{}, items []mediaItem) *
 		Formats:   formats,
 	}
 
+	hasAudio := false
+	for _, it := range items {
+		if it.kind == "audio" {
+			hasAudio = true
+			break
+		}
+	}
 	if post != nil {
 		if d := num(post["video_duration"]); d > 0 {
 			result.DurationMs = int64(d * 1000)
 		}
 		if md := buildMetadata(post); len(md) > 0 {
 			result.Metadata = md
+			if !hasAudio {
+				if u := md["music_audio_url"]; u != "" {
+					result.Formats = append(result.Formats, downloader.Format{Type: downloader.MediaAudio, URL: u, Quality: "music", Ext: "m4a"})
+				} else if u := md["original_sound_audio_url"]; u != "" {
+					result.Formats = append(result.Formats, downloader.Format{Type: downloader.MediaAudio, URL: u, Quality: "original_sound", Ext: "m4a"})
+				}
+			}
 		}
 	}
 
@@ -925,13 +939,24 @@ func (p *Provider) buildResult(post map[string]interface{}, items []mediaItem) *
 			break
 		}
 	}
+	if same && len(result.Formats) > len(formats) {
+		same = false
+	}
 	if same {
 		result.Type = primary
 	} else {
-		for _, f := range formats {
+		for _, f := range result.Formats {
 			if f.Type == downloader.MediaVideo {
 				result.Type = downloader.MediaVideo
 				break
+			}
+		}
+		if result.Type == "" {
+			for _, f := range result.Formats {
+				if f.Type == downloader.MediaAudio {
+					result.Type = downloader.MediaAudio
+					break
+				}
 			}
 		}
 	}
@@ -997,6 +1022,9 @@ func buildMetadata(post map[string]interface{}) map[string]string {
 	if mi == nil {
 		mi = nestedMap(post, "clips_metadata", "music_info")
 	}
+	if mi == nil {
+		mi = nestedMap(post, "music_metadata", "music_info")
+	}
 	if mi != nil {
 		mai := asMap(mi["music_asset_info"])
 		if mai == nil {
@@ -1005,6 +1033,9 @@ func buildMetadata(post map[string]interface{}) map[string]string {
 		if mai != nil {
 			set("music_title", str(mai["title"]))
 			set("music_artist", orStr(str(mai["display_artist"]), str(mai["artist"])))
+			if u := str(mai["fast_start_progressive_download_url"]); u != "" {
+				set("music_audio_url", u)
+			}
 			if id := str(mai["audio_cluster_id"]); id != "" {
 				set("music_id", id)
 				set("music_url", "https://www.instagram.com/reels/audio/"+id+"/")
@@ -1020,7 +1051,10 @@ func buildMetadata(post map[string]interface{}) map[string]string {
 	}
 	if osi := nestedMap(post, "clips_metadata", "original_sound_info"); osi != nil {
 		if osm := osi; osm != nil {
-			set("original_sound_title", orStr(str(osm["audio_title"]), str(osm["title"])))
+			set("original_sound_title", orStr(str(osm["audio_title"]), str(osm["original_audio_title"]), str(osm["title"])))
+			if u := str(osm["progressive_download_url"]); u != "" {
+				set("original_sound_audio_url", u)
+			}
 			if a := asMap(osm["creator"]); a != nil {
 				set("original_sound_creator", str(a["username"]))
 			}
